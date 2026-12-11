@@ -225,7 +225,7 @@ print(f"PASS [4]: lab-dept-mta is on the inventory (owner={entry['owner_unit']})
       " tokens not exposed.")
 PY
 
-echo "=== [5] Baseline: only the gateway publishes 127.0.0.1 ports; mta/monitor/sink sit on internal networks; hardened, non-root ==="
+echo "=== [5] Baseline: only the gateway publishes 127.0.0.1 ports; mta/monitor/sink sit on internal networks and cannot reach the internet; hardened, non-root ==="
 python3 - <<'PY'
 import json, os, subprocess, sys
 
@@ -269,12 +269,28 @@ for svc in ("mta", "monitor", "sink"):
         if internal is not True:
             fail(f"{svc} is attached to non-internal network {n}")
 
+# 設定値だけでなく実際の通信でも、mta・monitor・sink からインターネット上のアドレスへ接続できないことを確かめる
+EGRESS = (
+    "import socket\n"
+    "for host, port in ((\"1.1.1.1\", 443), (\"8.8.8.8\", 53), (\"9.9.9.9\", 443)):\n"
+    "    try:\n"
+    "        socket.create_connection((host, port), timeout=3).close()\n"
+    "        print(f\"CONNECTED {host}:{port}\")\n"
+    "    except OSError as e:\n"
+    "        print(f\"blocked {host}:{port} {type(e).__name__}\")\n"
+)
+for svc in ("mta", "monitor", "sink"):
+    p = subprocess.run(["docker", "compose", "exec", "-T", svc, "python3", "-c", EGRESS], capture_output=True, text=True)
+    if p.returncode != 0 or "CONNECTED" in p.stdout or p.stdout.count("blocked") != 3:
+        fail(f"{svc} egress check failed or reached the internet (rc={p.returncode}): {p.stdout.strip()} {p.stderr.strip()[-200:]}")
+
 # 全サービスの強化設定と root 以外での実行
 for svc in services:
     hc = info[svc]["HostConfig"]
     if "ALL" not in [c.upper() for c in (hc.get("CapDrop") or [])] or hc.get("CapAdd") or hc.get("Privileged"):
         fail(f"{svc} capabilities are not dropped: CapDrop={hc.get('CapDrop')} CapAdd={hc.get('CapAdd')} Privileged={hc.get('Privileged')}")
-    if not any(o.replace("=", ":").startswith("no-new-privileges") for o in (hc.get("SecurityOpt") or [])):
+    if not any(o.replace("=", ":").strip().lower() in ("no-new-privileges", "no-new-privileges:true")
+               for o in (hc.get("SecurityOpt") or [])):
         fail(f"{svc} is missing no-new-privileges: {hc.get('SecurityOpt')}")
     if hc.get("ReadonlyRootfs") is not True:
         fail(f"{svc} root filesystem is writable")
@@ -283,7 +299,8 @@ for svc in services:
     p = subprocess.run(["docker", "compose", "exec", "-T", svc, "id", "-u"], capture_output=True, text=True)
     if p.returncode != 0 or not p.stdout.strip().isdigit() or p.stdout.strip() == "0":
         fail(f"{svc} runs as root or id failed (rc={p.returncode}, out={p.stdout.strip()!r})")
-print("PASS [5]: only the gateway publishes ports (127.0.0.1); mta/monitor/sink are on internal networks only;"
+print("PASS [5]: only the gateway publishes ports (127.0.0.1); mta/monitor/sink are on internal networks only"
+      " and cannot open TCP connections to internet addresses;"
       " all services drop capabilities, use no-new-privileges and a read-only rootfs, and run as non-root.")
 PY
 
