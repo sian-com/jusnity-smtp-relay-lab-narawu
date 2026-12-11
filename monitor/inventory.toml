@@ -8,3 +8,12 @@ owner_unit = "サンプル情報基盤室"
 admin_contact = "infra-admin@example.invalid"
 monitored = true
 ingest_token = "demo-ingest-central-mail"
+
+# 修正：部局が独自に運用している送信サーバも台帳に載せ、管理者と連絡先を明らかにして監視の対象にする。
+[[servers]]
+server_id = "lab-dept-mta"
+role = "部局が独自に運用する送信サーバ（SMTP）"
+owner_unit = "サンプル学部 事務室"
+admin_contact = "dept-admin@example.invalid"
+monitored = true
+ingest_token = "demo-ingest-dept-mta"

@@ -20,6 +20,7 @@ import time
 import tomllib
 import urllib.request
 import uuid
+from collections import deque
 from email.utils import formatdate
 
 CONFIG_PATH = os.environ.get("MTA_CONFIG", "/app/mta.toml")
@@ -36,6 +37,7 @@ SERVER = CFG["server"]
 RELAY = CFG["relay"]
 AUTH = CFG["auth"]
 CENTRAL = CFG.get("central_log", {})
+RATE = CFG.get("rate_limit", {})
 
 SERVER_ID = SERVER["server_id"]
 HOSTNAME = SERVER["hostname"]
@@ -48,6 +50,9 @@ MAX_RCPTS = int(SERVER.get("max_recipients_per_message", 50))
 RELAY_NETWORKS = [ipaddress.ip_network(n, strict=False) for n in RELAY.get("relay_networks", [])]
 SMARTHOST = os.environ.get("MTA_SMARTHOST", RELAY["smarthost"])
 SMARTHOST_PORT = int(os.environ.get("MTA_SMARTHOST_PORT", RELAY.get("smarthost_port", 2526)))
+
+RATE_WINDOW = int(RATE.get("window_seconds", 600))
+RATE_MAX = int(RATE.get("max_external_recipients", 10))
 
 # 利用者の住所録（小文字のメールアドレス → 利用者名）
 ADDRESS_BOOK = {u["address"].lower(): name for name, u in USERS.items()}
@@ -147,6 +152,42 @@ def client_in_relay_networks(client_ip: str) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     return any(ip.version == net.version and ip in net for net in RELAY_NETWORKS)
+
+
+class ExternalRateLimiter:
+    """送信者ごとに、外部ドメイン宛ての受付件数を一定時間あたりの上限までに抑える。"""
+
+    def __init__(self, window: int, limit: int):
+        self.window = window
+        self.limit = limit
+        self.hits: dict[str, deque] = {}
+        self.alerted_at: dict[str, float] = {}
+        self.lock = threading.Lock()
+
+    def try_consume(self, key: str) -> tuple[bool, int, bool]:
+        """(受け付けてよいか, 窓の中の件数, 今回警報を出すべきか) を返す。"""
+        now = time.monotonic()
+        with self.lock:
+            dq = self.hits.setdefault(key, deque())
+            while dq and now - dq[0] >= self.window:
+                dq.popleft()
+            if len(dq) < self.limit:
+                dq.append(now)
+                return True, len(dq), False
+            last = self.alerted_at.get(key)
+            should_alert = last is None or now - last >= self.window
+            if should_alert:
+                self.alerted_at[key] = now
+            return False, len(dq), should_alert
+
+
+RATE_LIMITER = ExternalRateLimiter(RATE_WINDOW, RATE_MAX)
+
+
+def sender_matches_login(auth_user: str, sender: str) -> bool:
+    """認証した利用者が名乗ってよい差出人は本人のアドレスだけ。"""
+    user = USERS.get(auth_user)
+    return bool(user) and sender.lower() == user["address"].lower()
 
 
 def deliver_local(queue_id: str, mail_from: str, rcpts: list[str], raw: bytes) -> None:
@@ -268,6 +309,11 @@ class Session:
         if sender and not ADDR_RE.match(sender):
             await self.reply("553 5.1.7 Bad sender address syntax")
             return
+        if self.auth_user and not sender_matches_login(self.auth_user, sender):
+            await record({"event": "sender_rejected", "reason": "sender_login_mismatch", "client_ip": self.client_ip,
+                          "auth_user": self.auth_user, "mail_from": sender[:254]})
+            await self.reply("553 5.7.1 Sender address rejected: not owned by authenticated user")
+            return
         self.mail_from = sender
         await self.reply("250 2.1.0 Ok")
 
@@ -299,6 +345,19 @@ class Session:
             await record({"event": "rcpt_rejected", "reason": "relay_denied", "client_ip": self.client_ip,
                           "auth_user": self.auth_user, "mail_from": self.mail_from, "rcpt_domain": domain})
             await self.reply("554 5.7.1 Relay access denied")
+            return
+        key = self.auth_user or f"net:{self.client_ip}"
+        allowed, count, should_alert = RATE_LIMITER.try_consume(key)
+        if not allowed:
+            await record({"event": "rcpt_rejected", "reason": "rate_limit_exceeded", "client_ip": self.client_ip,
+                          "auth_user": self.auth_user, "mail_from": self.mail_from, "rcpt_domain": domain})
+            if should_alert:
+                alert = {"ts": now_iso(), "server_id": SERVER_ID, "event": "alert", "kind": "rate_limit_exceeded",
+                         "auth_user": self.auth_user, "client_ip": self.client_ip, "window_seconds": RATE_WINDOW,
+                         "limit": RATE_MAX, "count_in_window": count}
+                append_jsonl("alerts.jsonl", alert)
+                await record({k: v for k, v in alert.items() if k not in ("ts", "server_id")})
+            await self.reply("451 4.7.1 Rate limit exceeded for external recipients, try again later")
             return
         self.rcpt_external.append(rcpt)
         await self.reply("250 2.1.5 Ok")

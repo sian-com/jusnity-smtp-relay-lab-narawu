@@ -1,6 +1,6 @@
-name: jusnity-lab-d24-main
+name: jusnity-lab-d24-solution
 
-# 教材用の閉じた構成（main＝脆弱性のある構成）。ホストへは 127.0.0.1 だけに公開する。
+# 教材用の閉じた構成（solution＝多層修正済みの構成）。ホストへは 127.0.0.1 だけに公開する。
 services:
   mta:
     build: ./mta
