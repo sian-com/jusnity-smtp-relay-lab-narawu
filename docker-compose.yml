@@ -1,47 +1,69 @@
 name: jusnity-lab-d24-main
 
 # 教材用の閉じた構成（main＝脆弱性のある構成）。ホストへは 127.0.0.1 だけに公開する。
+# 隔離はアプリの設定（中継先を sink に固定）に頼らず、ネットワークの形で行う：
+#   lab_core      … mta と monitor の網。internal なので、どちらもインターネットへは出られない
+#   lab_relay_out … mta → sink の中継専用。internal
+#   lab_edge      … ホストの 127.0.0.1 からの公開ポート用。ここに居るのは転送役の gateway だけ
+#                   （gateway は決まった転送先 mta:2525 / monitor:8080 へ TCP をつなぐだけのコード）
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  mem_limit: 256m
+  pids_limit: 128
+
 services:
-  mta:
-    build: ./mta
+  gateway:
+    <<: *hardening
+    build: ./gateway
     ports:
       - "127.0.0.1:${LAB_PORT:-21060}:2525"
+      - "127.0.0.1:${LAB_MONITOR_PORT:-21061}:8080"
+    networks:
+      - lab_edge
+      - lab_core
+    depends_on:
+      mta:
+        condition: service_healthy
+      monitor:
+        condition: service_healthy
+
+  mta:
+    <<: *hardening
+    build: ./mta
     volumes:
       - mta_data:/data
     networks:
-      - lab_front
+      - lab_core
       - lab_relay_out
     depends_on:
       sink:
-        condition: service_started
+        condition: service_healthy
       monitor:
         condition: service_healthy
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
 
   monitor:
+    <<: *hardening
     build: ./monitor
-    ports:
-      - "127.0.0.1:${LAB_MONITOR_PORT:-21061}:8080"
     volumes:
       - monitor_data:/data
     networks:
-      - lab_front
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+      - lab_core
 
   # 「外部の受信サーバ」役。中継されたメールが届いたかを記録するだけ。ホストへは公開しない。
   sink:
+    <<: *hardening
     build: ./sink
     volumes:
       - sink_data:/data
     networks:
       - lab_relay_out
-    cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
 
 networks:
-  lab_front: {}
+  lab_edge: {}
+  lab_core:
+    internal: true
   lab_relay_out:
     internal: true
 

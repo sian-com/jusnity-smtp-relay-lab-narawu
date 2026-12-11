@@ -10,6 +10,8 @@
   GET  /api/events?server_id=..  受け取ったイベント（新しい順に最大200件）
   GET  /api/alerts               種類が alert のイベント
   POST /api/ingest               イベントの受け取り（Authorization: Bearer <token>）
+メモリ上に持つイベントは直近 MAX_EVENTS 件まで。閲覧 API の認証、events.jsonl の保持期限・
+ローテーションは教材の範囲外（README の「範囲外」を参照）。
 """
 import hmac
 import html
@@ -18,6 +20,7 @@ import os
 import threading
 import time
 import tomllib
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -27,16 +30,17 @@ DATA_DIR = os.environ.get("MONITOR_DATA_DIR", "/data")
 EVENTS_PATH = os.path.join(DATA_DIR, "events.jsonl")
 PORT = int(os.environ.get("MONITOR_PORT", "8080"))
 MAX_BODY = 64 * 1024
+MAX_EVENTS = int(os.environ.get("MONITOR_MAX_EVENTS", "10000"))
 PUBLIC_FIELDS = ("server_id", "role", "owner_unit", "admin_contact", "monitored")
 
 with open(INVENTORY_PATH, "rb") as _f:
     SERVERS = {s["server_id"]: s for s in tomllib.load(_f).get("servers", [])}
 
 _lock = threading.Lock()
-EVENTS: list[dict] = []
+EVENTS: deque[dict] = deque(maxlen=MAX_EVENTS)  # 古いものから捨てる（メモリを使い切らない）
 if os.path.exists(EVENTS_PATH):
     with open(EVENTS_PATH, encoding="utf-8") as _f:
-        EVENTS = [json.loads(line) for line in _f if line.strip()]
+        EVENTS.extend(json.loads(line) for line in _f if line.strip())
 
 
 def public_inventory() -> list[dict]:

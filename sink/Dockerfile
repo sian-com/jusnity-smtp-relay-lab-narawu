@@ -13,4 +13,6 @@ COPY sink.py /app/
 
 USER labsink
 EXPOSE 2526
+HEALTHCHECK --interval=2s --timeout=3s --retries=20 \
+  CMD ["python3", "-c", "import socket; s=socket.create_connection(('127.0.0.1', 2526), 2); b=s.recv(200); s.sendall(b'QUIT\\r\\n'); raise SystemExit(0 if b.startswith(b'220') else 1)"]
 CMD ["python3", "/app/sink.py"]
