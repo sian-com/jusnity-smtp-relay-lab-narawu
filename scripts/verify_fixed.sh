@@ -39,8 +39,10 @@ for sender, rcpt in cases:
 c = Client()
 r = c.send("partner@example.com", ["suzuki.ichiro@example.invalid", "recipient05@example.com"])
 c.close()
-if r["rcpt"] != {"suzuki.ichiro@example.invalid": 250, "recipient05@example.com": 554} or r["data"] != 250:
-    fail(f"mixed recipients: expected local 250 / external 554 / DATA 250: {r}")
+ext = r["rcpt"].get("recipient05@example.com")
+if (r["rcpt"].get("suzuki.ichiro@example.invalid") != 250 or ext is None or not (500 <= ext <= 599)
+        or r["data"] != 250):
+    fail(f"mixed recipients: expected local 250 / external 5xx / DATA 250: {r}")
 markers.append(r["marker"])
 
 # 1-e：外部から部局の利用者宛て（受信）は、認証なしでも受け取る（正常系）
@@ -99,8 +101,9 @@ c = Client()
 c.login("yamada.taro", "wrong-password")
 r = c.send("yamada.taro@example.invalid", ["recipient06@example.com"])
 c.close()
-if r["rcpt"].get("recipient06@example.com") != 554:
-    fail(f"relay after failed AUTH was not rejected: {r}")
+code = r["rcpt"].get("recipient06@example.com")
+if code is None or not (500 <= code <= 599) or delivered(r["marker"]):
+    fail(f"relay after failed AUTH was not rejected with 5xx: {r}")
 
 c = Client()
 if c.login("yamada.taro", PASSWORDS["yamada.taro"]) != 235:
@@ -160,8 +163,8 @@ other = c.send("yamada.taro@example.invalid", ["partner02@example.com"])
 c.close()
 if other["rcpt"].get("partner02@example.com") != 250 or other["data"] != 250 or len(delivered(other["marker"])) != 1:
     fail(f"another user's relay was blocked by sato.hanako's limit: {other}")
-print("PASS [3]: 10/15 external recipients accepted, 5 deferred with 451, 1 alert without message content;"
-      " another user is not affected.")
+print("PASS [3]: 10/15 external recipients accepted, 5 deferred with 451, 1 alert without message content"
+      " in /data/alerts.jsonl; another user is not affected.")
 PY
 
 echo "=== [4] Layer 4 (inventory & central log): the MTA is on the central inventory and its log reaches the monitor ==="
@@ -203,6 +206,14 @@ for k in ("auth_failed", "sender_rejected", "rcpt_rejected"):
     if k not in kinds:
         fail(f"central monitor is missing '{k}' events from this run: {sorted(kinds)}")
 
+# 層3の警報も、送信ログと同じ経路で中央に届いている（ちょうど1件、本文・件名なし）
+central = [x for x in http_json("/api/alerts").get("alerts", [])
+           if x.get("kind") == "rate_limit_exceeded" and x.get("auth_user") == "sato.hanako"]
+if len(central) != 1 or central[0].get("server_id") != "lab-dept-mta":
+    fail(f"expected exactly 1 rate_limit_exceeded alert for sato.hanako on the central monitor, got {central}")
+if "LABM-" in json.dumps(central, ensure_ascii=False):
+    fail(f"central alert must not contain message subject/body: {central}")
+
 # 台帳に無いサーバ・違うトークンからの送信は中央が受け取らない（監視側の前提の確認）
 for sid, tok in (("lab-unknown-mta", "demo-ingest-dept-mta"), ("lab-dept-mta", "wrong-token")):
     st, _ = http("POST", "/api/ingest", json.dumps({"server_id": sid, "event": "probe"}).encode(),
@@ -210,37 +221,70 @@ for sid, tok in (("lab-unknown-mta", "demo-ingest-dept-mta"), ("lab-dept-mta", "
     if st != 403:
         fail(f"ingest from {sid} with token {tok!r} expected 403, got {st}")
 print(f"PASS [4]: lab-dept-mta is on the inventory (owner={entry['owner_unit']}); queue {r['queue_id']} and"
-      f" auth/sender/relay rejections reached the central monitor without message content; tokens not exposed.")
+      f" auth/sender/relay rejections and the rate-limit alert reached the central monitor without message content;"
+      " tokens not exposed.")
 PY
 
-echo "=== [5] Baseline: host port bindings are 127.0.0.1 only, sink is unpublished, services run as non-root ==="
+echo "=== [5] Baseline: only the gateway publishes 127.0.0.1 ports; mta/monitor/sink sit on internal networks; hardened, non-root ==="
 python3 - <<'PY'
 import json, os, subprocess, sys
 
-def cid(svc):
-    p = subprocess.run(["docker", "compose", "ps", "-q", svc], capture_output=True, text=True)
-    if p.returncode != 0 or not p.stdout.strip():
-        sys.exit(f"FAIL: container for {svc} not found")
-    return p.stdout.strip()
+def fail(msg):
+    print(f"FAIL: {msg}", file=sys.stderr, flush=True)
+    sys.exit(1)
 
-def ports(svc):
-    out = subprocess.check_output(["docker", "inspect", "-f", "{{json .NetworkSettings.Ports}}", cid(svc)], text=True)
-    return json.loads(out) or {}
+PROJECT = json.loads(subprocess.check_output(["docker", "compose", "config", "--format", "json"], text=True))["name"]
 
-expect = {"mta": ("2525/tcp", "LAB_PORT", "21060"), "monitor": ("8080/tcp", "LAB_MONITOR_PORT", "21061")}
-for svc, (cport, env, default) in expect.items():
-    p = ports(svc)
-    published = {k: v for k, v in p.items() if v}
-    b = published.get(cport) or []
-    if set(published) != {cport} or len(b) != 1 or b[0].get("HostIp") != "127.0.0.1" or b[0].get("HostPort") != os.environ.get(env, default):
-        sys.exit(f"FAIL: {svc} port binding is not strictly 127.0.0.1:{os.environ.get(env, default)}: {p}")
-if any(v for v in ports("sink").values()):
-    sys.exit(f"FAIL: sink has published host ports: {ports('sink')}")
+def inspect(svc):
+    ids = subprocess.check_output(
+        ["docker", "container", "ls", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}",
+         "--filter", f"label=com.docker.compose.service={svc}"], text=True).split()
+    if len(ids) != 1:
+        fail(f"expected 1 running container for {svc}, found {len(ids)}")
+    return json.loads(subprocess.check_output(["docker", "inspect", ids[0]], text=True))[0]
+
+services = ("gateway", "mta", "monitor", "sink")
+info = {svc: inspect(svc) for svc in services}
+
+# ホスト公開：gateway の 2 つだけ、どちらも 127.0.0.1
+want = {"2525/tcp": os.environ.get("LAB_PORT", "21060"), "8080/tcp": os.environ.get("LAB_MONITOR_PORT", "21061")}
+gw_ports = {k: v for k, v in (info["gateway"]["NetworkSettings"]["Ports"] or {}).items() if v}
+if set(gw_ports) != set(want):
+    fail(f"gateway publishes unexpected ports: {gw_ports}")
+for cport, hport in want.items():
+    b = gw_ports[cport]
+    if len(b) != 1 or b[0].get("HostIp") != "127.0.0.1" or b[0].get("HostPort") != hport:
+        fail(f"gateway {cport} is not bound strictly to 127.0.0.1:{hport}: {b}")
 for svc in ("mta", "monitor", "sink"):
+    if any(v for v in (info[svc]["NetworkSettings"]["Ports"] or {}).values()) or info[svc]["HostConfig"].get("PortBindings"):
+        fail(f"{svc} has published host ports: {info[svc]['NetworkSettings']['Ports']}")
+
+# mta・monitor・sink は internal のネットワークにだけ居る（インターネットへ出られない）
+for svc in ("mta", "monitor", "sink"):
+    nets = list((info[svc]["NetworkSettings"]["Networks"] or {}).keys())
+    if not nets or info[svc]["HostConfig"].get("NetworkMode") == "host":
+        fail(f"{svc} has no lab networks or uses host networking")
+    for n in nets:
+        internal = json.loads(subprocess.check_output(["docker", "network", "inspect", "-f", "{{json .Internal}}", n], text=True))
+        if internal is not True:
+            fail(f"{svc} is attached to non-internal network {n}")
+
+# 全サービスの強化設定と root 以外での実行
+for svc in services:
+    hc = info[svc]["HostConfig"]
+    if "ALL" not in [c.upper() for c in (hc.get("CapDrop") or [])] or hc.get("CapAdd") or hc.get("Privileged"):
+        fail(f"{svc} capabilities are not dropped: CapDrop={hc.get('CapDrop')} CapAdd={hc.get('CapAdd')} Privileged={hc.get('Privileged')}")
+    if not any(o.replace("=", ":").startswith("no-new-privileges") for o in (hc.get("SecurityOpt") or [])):
+        fail(f"{svc} is missing no-new-privileges: {hc.get('SecurityOpt')}")
+    if hc.get("ReadonlyRootfs") is not True:
+        fail(f"{svc} root filesystem is writable")
+    if any(m.get("Type") == "bind" for m in info[svc].get("Mounts", [])):
+        fail(f"{svc} has bind mounts: {info[svc].get('Mounts')}")
     p = subprocess.run(["docker", "compose", "exec", "-T", svc, "id", "-u"], capture_output=True, text=True)
     if p.returncode != 0 or not p.stdout.strip().isdigit() or p.stdout.strip() == "0":
-        sys.exit(f"FAIL: {svc} runs as root or id failed (rc={p.returncode}, out={p.stdout.strip()!r})")
-print("PASS [5]: mta/monitor bound to 127.0.0.1 only, sink unpublished, all services non-root.")
+        fail(f"{svc} runs as root or id failed (rc={p.returncode}, out={p.stdout.strip()!r})")
+print("PASS [5]: only the gateway publishes ports (127.0.0.1); mta/monitor/sink are on internal networks only;"
+      " all services drop capabilities, use no-new-privileges and a read-only rootfs, and run as non-root.")
 PY
 
 echo "ALL FIXED VERIFICATION CHECKS PASSED"

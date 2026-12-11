@@ -63,6 +63,8 @@ RCPT_RE = re.compile(r"^TO:\s*<([^<>]+)>(?:\s+.*)?$", re.I)
 LINE_LIMIT = 1000
 IDLE_TIMEOUT = 120
 MAX_AUTH_FAILURES = 3
+# 照合用のダミー（どのパスワードとも一致しない。反復回数は users.toml と同じ）
+DUMMY_HASH = "pbkdf2_sha256$120000$" + "00" * 16 + "$" + "00" * 32
 
 _file_lock = threading.Lock()
 
@@ -134,9 +136,9 @@ def authenticate(authcid: str, password: str) -> str | None:
         return login or None
     if mode == "verify":
         user = USERS.get(login)
-        if not user or not password:
-            return None
-        return login if verify_password(user["password_hash"], password) else None
+        # 存在しない利用者でも同じ重さのハッシュ計算をして、応答時間の差から利用者の有無を推測させない
+        ok = verify_password(user["password_hash"] if user else DUMMY_HASH, password)
+        return login if (user and password and ok) else None
     return None
 
 
