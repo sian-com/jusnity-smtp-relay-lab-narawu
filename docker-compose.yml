@@ -1,0 +1,51 @@
+name: jusnity-lab-d24-main
+
+# 教材用の閉じた構成（main＝脆弱性のある構成）。ホストへは 127.0.0.1 だけに公開する。
+services:
+  mta:
+    build: ./mta
+    ports:
+      - "127.0.0.1:${LAB_PORT:-21060}:2525"
+    volumes:
+      - mta_data:/data
+    networks:
+      - lab_front
+      - lab_relay_out
+    depends_on:
+      sink:
+        condition: service_started
+      monitor:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  monitor:
+    build: ./monitor
+    ports:
+      - "127.0.0.1:${LAB_MONITOR_PORT:-21061}:8080"
+    volumes:
+      - monitor_data:/data
+    networks:
+      - lab_front
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # 「外部の受信サーバ」役。中継されたメールが届いたかを記録するだけ。ホストへは公開しない。
+  sink:
+    build: ./sink
+    volumes:
+      - sink_data:/data
+    networks:
+      - lab_relay_out
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  lab_front: {}
+  lab_relay_out:
+    internal: true
+
+volumes:
+  mta_data: {}
+  monitor_data: {}
+  sink_data: {}

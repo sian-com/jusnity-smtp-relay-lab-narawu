@@ -1,0 +1,10 @@
+# 中央の担当（サンプル情報基盤室）が把握しているサーバの台帳（教材用・架空）
+# ここに載っていて monitored = true のサーバだけが、送信ログを中央へ送れる。
+
+[[servers]]
+server_id = "lab-central-mail"
+role = "全体共通のメール基盤（教材上の存在だけで、このラボでは起動しない）"
+owner_unit = "サンプル情報基盤室"
+admin_contact = "infra-admin@example.invalid"
+monitored = true
+ingest_token = "demo-ingest-central-mail"

@@ -1,0 +1,30 @@
+# lab_dept_mta の利用者（すべて架空の人物・架空のアドレスです）
+# パスワードは教材用のデモ値で、README に書いてあります。ここには PBKDF2-SHA256 のハッシュだけを置きます。
+# 形式: pbkdf2_sha256$<反復回数>$<salt(hex)>$<hash(hex)>
+
+[users."yamada.taro"]
+display_name = "山田 太郎"
+role = "faculty"
+title = "教員（サンプル学部）"
+address = "yamada.taro@example.invalid"
+office = "東京都サンプル区サンプル町1-2-3 サンプル学部棟"
+phone = "090-0000-0011"
+password_hash = "pbkdf2_sha256$120000$4a4c56c1b456bc6868ed936bbf0b5349$db6c07db780d02a3bc6b8e9870bbee8b9fe8767f42773852376257cfbd84aef9"
+
+[users."sato.hanako"]
+display_name = "佐藤 花子"
+role = "faculty"
+title = "教員（サンプル学部）"
+address = "sato.hanako@example.invalid"
+office = "東京都サンプル区サンプル町1-2-3 サンプル学部棟"
+phone = "090-0000-0012"
+password_hash = "pbkdf2_sha256$120000$f552283aecd8eea9f23233ea13b81b9b$fa38dd79a1c3aae20830a078c0ad5f72b1a6d8130fcf118b8675b8a8ded67a93"
+
+[users."suzuki.ichiro"]
+display_name = "鈴木 一郎"
+role = "staff"
+title = "事務職員（サンプル学部 事務室）"
+address = "suzuki.ichiro@example.invalid"
+office = "東京都サンプル区サンプル町1-2-3 サンプル学部棟"
+phone = "090-0000-0013"
+password_hash = "pbkdf2_sha256$120000$27879b107debc6ceca4e1927e1e1c061$36bde8eb6ae1c0877ce6949f7250bc4de80cadf8a769411f372ec48565bdd436"

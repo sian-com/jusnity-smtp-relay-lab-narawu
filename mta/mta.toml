@@ -1,0 +1,31 @@
+# lab_dept_mta の設定（教材用の架空の設定です。実在のシステムの設定ではありません）
+# 部局が独自に立てて運用している送信サーバ、という役を想定しています。
+
+[server]
+server_id = "lab-dept-mta"
+hostname = "lab-dept-mta.example.invalid"
+variant = "vulnerable-main"
+listen_port = 2525
+# この部局が受け持つ宛先ドメイン（ここに無いドメイン宛ては「中継」になる）
+local_domains = ["example.invalid"]
+max_message_bytes = 262144
+max_recipients_per_message = 50
+
+[relay]
+# 外部ドメイン宛ての中継を、認証なしで許す送信元ネットワーク。
+# 立ち上げ時に「とりあえず全部許す」で入れたまま残っている。
+relay_networks = ["0.0.0.0/0", "::/0"]
+# 外部ドメイン宛てを渡す先（閉じた網の中の sink だけ。DNS は引かない）
+smarthost = "sink"
+smarthost_port = 2526
+
+[auth]
+# accept_any : 利用者名とパスワードを照合しない（動作確認用の暫定設定）
+# verify     : users.toml のパスワードハッシュと照合する
+mode = "accept_any"
+
+[central_log]
+# 中央の監視サーバ（monitor）へ送信ログを送る先。空なら送らない。
+# 部局で独自に運用しているため、中央には送っていない。
+url = ""
+token = ""
